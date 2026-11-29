@@ -1,0 +1,23 @@
+{
+  "name": "dollar-runner",
+  "version": "1.0.0",
+  "description": "تعقیب دلار — بازی سه بعدی کمدی به سبک Subway Surfers با شوخی نوسانات دلار ایران",
+  "author": "Hadi Akbarzadeh (https://herminal.ir | https://elatel.ir)",
+  "license": "(MIT AND CC-BY-NC-4.0)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fontsource/vazirmatn": "^5.3.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}
