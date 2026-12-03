@@ -298,12 +298,16 @@ export class WorldBuilder {
   private _buildTrackChunks(): void {
     const trackGeo = new THREE.PlaneGeometry(11.2, CHUNK_LEN);
     const trackMat = new THREE.MeshStandardMaterial({ map: this.textures.track, roughness: 0.72 });
-    const sideWalkGeo = new THREE.BoxGeometry(2.6, 0.5, CHUNK_LEN);
+    const sideWalkGeo = new THREE.BoxGeometry(3.4, 0.5, CHUNK_LEN);
     const sideWalkMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.7 });
     const railStripGeo = new THREE.BoxGeometry(0.18, 0.16, CHUNK_LEN);
     const archPillarGeo = new THREE.BoxGeometry(0.68, 8.8, 0.68);
     const archBeamGeo = new THREE.BoxGeometry(13.2, 0.82, 0.82);
     const archMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.45, roughness: 0.35 });
+    const billboardFrameGeo = new THREE.BoxGeometry(4.58, 2.38, 0.12);
+    const billboardPlaneGeo = new THREE.PlaneGeometry(4.4, 2.2);
+    const billboardPostGeo = new THREE.CylinderGeometry(0.14, 0.16, 4.9, 8);
+    const billboardPostMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.55, roughness: 0.35 });
 
     for (let i = 0; i < NUM_CHUNKS; i++) {
       const group = new THREE.Group();
@@ -318,10 +322,10 @@ export class WorldBuilder {
 
       // Left & Right sidewalks
       const swL = new THREE.Mesh(sideWalkGeo, sideWalkMat);
-      swL.position.set(-6.9, 0.25, 0);
+      swL.position.set(-7.3, 0.25, 0);
       swL.receiveShadow = true;
       const swR = new THREE.Mesh(sideWalkGeo, sideWalkMat);
-      swR.position.set(6.9, 0.25, 0);
+      swR.position.set(7.3, 0.25, 0);
       swR.receiveShadow = true;
       group.add(swL, swR);
 
@@ -361,7 +365,7 @@ export class WorldBuilder {
             roughness: 0.6,
           });
           const bMesh = new THREE.Mesh(new THREE.BoxGeometry(bWidth, bHeight, bDepth), bMat);
-          bMesh.position.set(side * 11.6, bHeight / 2, -8.5 + b * 17);
+          bMesh.position.set(side * 12.6, bHeight / 2, -8.5 + b * 17);
           cityProps.add(bMesh);
         }
 
@@ -370,26 +374,32 @@ export class WorldBuilder {
           new THREE.CylinderGeometry(0.22, 0.28, 1.5, 6),
           new THREE.MeshStandardMaterial({ color: 0x78350f })
         );
-        trunk.position.set(side * 7.2, 1.2, 9.5);
+        trunk.position.set(side * 7.35, 1.2, 9.5);
         const foliage = new THREE.Mesh(
           new THREE.ConeGeometry(1.15, 3.8, 7),
           new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.7 })
         );
-        foliage.position.set(side * 7.2, 3.5, 9.5);
+        foliage.position.set(side * 7.35, 3.5, 9.5);
         cityProps.add(trunk, foliage);
       }
 
-      // Hilarious roadside Persian satire billboard on every chunk (alternating left/right so all 6 signs appear!)
+      // Hilarious roadside Persian satire billboard mounted cleanly on the sidewalk clear of building walls!
       {
         const bbTex = this.textures.billboards[i % this.textures.billboards.length];
         const bbSide = i % 2 === 0 ? -1 : 1;
+        const billboardGroup = new THREE.Group();
+        const frame = new THREE.Mesh(billboardFrameGeo, billboardPostMat);
         const board = new THREE.Mesh(
-          new THREE.PlaneGeometry(5.6, 2.8),
+          billboardPlaneGeo,
           new THREE.MeshBasicMaterial({ map: bbTex })
         );
-        board.position.set(bbSide * 7.8, 6.2, -5);
-        board.rotation.y = bbSide * -0.35;
-        cityProps.add(board);
+        board.position.z = 0.08;
+        const post = new THREE.Mesh(billboardPostGeo, billboardPostMat);
+        post.position.set(0, -3.55, -0.02);
+        billboardGroup.add(frame, board, post);
+        billboardGroup.position.set(bbSide * 7.1, 6.1, -15.5);
+        billboardGroup.rotation.y = bbSide * -0.78;
+        cityProps.add(billboardGroup);
       }
 
       group.add(cityProps);

@@ -878,11 +878,32 @@ body,
   gap: 14px;
 }
 
+.menu-backdrop {
+  background: rgba(6, 10, 24, 0.34);
+  backdrop-filter: blur(3px);
+}
+
 .menu-card {
-  max-width: 680px;
+  max-width: 500px;
+  gap: 12px;
   text-align: center;
-  background: linear-gradient(165deg, rgba(11, 18, 40, 0.86), rgba(7, 12, 28, 0.93));
+  background: linear-gradient(165deg, rgba(11, 18, 40, 0.82), rgba(7, 12, 28, 0.9));
   border-color: rgba(250, 204, 21, 0.55);
+}
+
+.menu-tagline {
+  font-size: clamp(0.84rem, 1.45vw, 0.95rem);
+  font-weight: 800;
+  color: #cbd5e1;
+  margin-top: -4px;
+}
+
+.infinite-welcome-card {
+  max-width: 480px;
+  text-align: center;
+  border-color: rgba(250, 204, 21, 0.72);
+  background: linear-gradient(160deg, rgba(30, 16, 68, 0.94), rgba(11, 18, 40, 0.96));
+  box-shadow: 0 0 42px rgba(250, 204, 21, 0.32);
 }
 
 .game-logo-badge {

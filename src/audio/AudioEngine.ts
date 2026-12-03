@@ -4,6 +4,15 @@ import { PERSIAN_VOICE_CLIPS } from './persianVoiceBank';
 export type DialogueSpeaker = 'rial' | 'dollar' | 'doll' | 'narrator';
 export type PersianVoiceMode = 'auto' | 'cartoon' | 'off';
 
+export interface SuspendedDialogueVoice {
+  speaker: DialogueSpeaker;
+  text: string;
+  mood: string;
+  resumeOffsetSec: number;
+  clipDurationSec: number;
+  hasAudioBuffer: boolean;
+}
+
 function normalizeDialogueKey(text: string): string {
   return text
     .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, ' ')
@@ -53,7 +62,16 @@ export class AudioEngine {
   private speechVoicesHooked = false;
   private lastDialogueVoiceTs = 0;
   private isDecodingDialogue = false;
+  private decodeStartMs = 0;
   private dialogueFallbackEndMs = 0;
+  private dialogueStartCtxTime = 0;
+  private dialogueStartOffsetSec = 0;
+  private dialogueClipDurationSec = 0;
+  private dialogueEndCtxTime = 0;
+  private activeDialogueSpeaker: DialogueSpeaker | null = null;
+  private activeDialogueText = '';
+  private activeDialogueMood = 'normal';
+  private activeDialogueHasBuffer = false;
   private decodedVoiceCache = new Map<string, AudioBuffer>();
   private decodingVoicePromises = new Map<string, Promise<AudioBuffer | null>>();
   private activeDialogueSource: AudioBufferSourceNode | null = null;
@@ -497,18 +515,162 @@ export class AudioEngine {
   }
 
   public isDialoguePlaying(): boolean {
-    if (this.isDecodingDialogue || this.activeDialogueSource !== null) return true;
+    if (this.isDecodingDialogue) {
+      if (performance.now() - this.decodeStartMs > 4000) {
+        this.isDecodingDialogue = false;
+      } else {
+        return true;
+      }
+    }
+    if (this.activeDialogueSource !== null) {
+      if (this.ctx && this.dialogueEndCtxTime > 0 && this.ctx.currentTime > this.dialogueEndCtxTime + 0.5) {
+        try {
+          this.activeDialogueSource.onended = null;
+          this.activeDialogueSource.stop();
+          this.activeDialogueSource.disconnect();
+        } catch {
+          // Ignore
+        }
+        this.activeDialogueSource = null;
+        this.dialogueEndCtxTime = 0;
+        this.activeDialogueSpeaker = null;
+        this.activeDialogueText = '';
+        this.activeDialogueHasBuffer = false;
+        this._setMusicDucking(false);
+      } else {
+        return true;
+      }
+    }
     if (performance.now() < this.dialogueFallbackEndMs) return true;
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window && window.speechSynthesis.speaking) {
+    if (
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      window.speechSynthesis.speaking &&
+      performance.now() < this.dialogueFallbackEndMs + 1500
+    ) {
       return true;
     }
     return false;
+  }
+
+  public getRemainingDialogueSeconds(): number {
+    if (!this.isDialoguePlaying()) return 0;
+    if (this.isDecodingDialogue) return 0.6;
+    if (this.activeDialogueSource !== null && this.ctx) {
+      return Math.max(0, this.dialogueEndCtxTime - this.ctx.currentTime);
+    }
+    if (performance.now() < this.dialogueFallbackEndMs) {
+      return Math.max(0, (this.dialogueFallbackEndMs - performance.now()) / 1000);
+    }
+    return 0.4;
+  }
+
+  public getActiveDialogueSpeaker(): DialogueSpeaker | null {
+    return this.isDialoguePlaying() ? this.activeDialogueSpeaker : null;
+  }
+
+  public getClipDurationIfDecoded(text: string): number | null {
+    const key = normalizeDialogueKey(text);
+    const buf = this.decodedVoiceCache.get(key);
+    return buf ? buf.duration : null;
+  }
+
+  public pauseCurrentDialogueSmoothly(): SuspendedDialogueVoice | null {
+    if (!this.isDialoguePlaying() || !this.activeDialogueSpeaker || !this.activeDialogueText) {
+      return null;
+    }
+
+    let resumeOffsetSec = 0;
+    if (this.activeDialogueHasBuffer && this.ctx && this.activeDialogueSource) {
+      const played = Math.max(0, this.ctx.currentTime - this.dialogueStartCtxTime);
+      const currentPos = this.dialogueStartOffsetSec + played;
+      // Back up slightly (~0.22s) so resuming continues smoothly in context without clipping a syllable
+      resumeOffsetSec = Math.max(0, currentPos - 0.22);
+      if (this.dialogueClipDurationSec > 0 && resumeOffsetSec >= this.dialogueClipDurationSec - 0.35) {
+        return null;
+      }
+    }
+
+    const saved: SuspendedDialogueVoice = {
+      speaker: this.activeDialogueSpeaker,
+      text: this.activeDialogueText,
+      mood: this.activeDialogueMood,
+      resumeOffsetSec,
+      clipDurationSec: this.dialogueClipDurationSec,
+      hasAudioBuffer: this.activeDialogueHasBuffer,
+    };
+
+    // Smoothly fade out the paused dialogue bus over ~110ms before stopping so there is zero click or abrupt cut!
+    this.dialogueSerial++;
+    this.isDecodingDialogue = false;
+    this.dialogueFallbackEndMs = 0;
+    this.dialogueStartCtxTime = 0;
+    this.dialogueStartOffsetSec = 0;
+    this.dialogueClipDurationSec = 0;
+    this.dialogueEndCtxTime = 0;
+    this.activeDialogueSpeaker = null;
+    this.activeDialogueText = '';
+    this.activeDialogueMood = 'normal';
+    this.activeDialogueHasBuffer = false;
+
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // Ignore
+      }
+    }
+
+    const oldSrc = this.activeDialogueSource;
+    if (oldSrc) {
+      oldSrc.onended = null;
+      this.activeDialogueSource = null;
+    }
+
+    if (this.ctx && this.voiceGain && this.dialogueBus) {
+      const oldBus = this.dialogueBus;
+      const now = this.ctx.currentTime;
+      try {
+        oldBus.gain.cancelScheduledValues(now);
+        oldBus.gain.setValueAtTime(Math.max(0.0001, oldBus.gain.value), now);
+        oldBus.gain.linearRampToValueAtTime(0.0001, now + 0.11);
+      } catch {
+        // Ignore
+      }
+      window.setTimeout(() => {
+        try {
+          oldSrc?.stop();
+          oldSrc?.disconnect();
+          oldBus.disconnect();
+        } catch {
+          // Ignore already-stopped source
+        }
+      }, 135);
+
+      this.dialogueBus = this.ctx.createGain();
+      this.dialogueBus.connect(this.voiceGain);
+    }
+
+    return saved;
+  }
+
+  public resumeDialogueVoice(saved: SuspendedDialogueVoice, fadeInSec = 0.16): void {
+    const offset = saved.hasAudioBuffer ? Math.max(0, saved.resumeOffsetSec) : 0;
+    this.speakDialogue(saved.speaker, saved.text, saved.mood, true, 0.02, fadeInSec, offset);
   }
 
   public stopDialogueVoice(): void {
     this.dialogueSerial++;
     this.isDecodingDialogue = false;
     this.dialogueFallbackEndMs = 0;
+    this.dialogueStartCtxTime = 0;
+    this.dialogueStartOffsetSec = 0;
+    this.dialogueClipDurationSec = 0;
+    this.dialogueEndCtxTime = 0;
+    this.activeDialogueSpeaker = null;
+    this.activeDialogueText = '';
+    this.activeDialogueMood = 'normal';
+    this.activeDialogueHasBuffer = false;
     if (this.activeDialogueSource) {
       try {
         this.activeDialogueSource.onended = null;
@@ -562,7 +724,10 @@ export class AudioEngine {
     speaker: DialogueSpeaker,
     text: string,
     mood = 'normal',
-    allowInterrupt = true
+    allowInterrupt = true,
+    delaySec = 0,
+    fadeInSec = 0.03,
+    startOffsetSec = 0
   ): void {
     if (
       !this.initialized ||
@@ -584,7 +749,20 @@ export class AudioEngine {
 
     this.stopDialogueVoice();
     this.lastDialogueVoiceTs = nowMs;
+    this.activeDialogueSpeaker = speaker;
+    this.activeDialogueText = text;
+    this.activeDialogueMood = mood;
+    this.activeDialogueHasBuffer = false;
     const mySerial = this.dialogueSerial;
+
+    if (this.dialogueBus && (delaySec > 0 || fadeInSec > 0.02)) {
+      const now = this.ctx.currentTime;
+      const startAt = now + Math.max(0, delaySec);
+      this.dialogueBus.gain.cancelScheduledValues(now);
+      this.dialogueBus.gain.setValueAtTime(0.0001, now);
+      this.dialogueBus.gain.setValueAtTime(0.0001, startAt);
+      this.dialogueBus.gain.linearRampToValueAtTime(1.0, startAt + Math.max(0.02, fadeInSec));
+    }
 
     // 1. Real Studio Neural Persian Voice Bank (100% offline, works identically across all OS/browsers & file://!)
     const key = normalizeDialogueKey(text);
@@ -594,9 +772,11 @@ export class AudioEngine {
           this.isDecodingDialogue = false;
         }
         if (!this.ctx || !this.dialogueBus || mySerial !== this.dialogueSerial || this.settings.muted) return;
-        if (mood === 'doll') {
+        if (mood === 'doll' && startOffsetSec <= 0.05) {
           this._playEmoteChime(speaker);
         }
+        const safeOffset = startOffsetSec > 0 && startOffsetSec < buf.duration - 0.25 ? startOffsetSec : 0;
+        const startAt = this.ctx.currentTime + Math.max(0, delaySec);
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
         const boostGain = this.ctx.createGain();
@@ -604,16 +784,28 @@ export class AudioEngine {
         src.connect(boostGain);
         boostGain.connect(this.dialogueBus);
         this.activeDialogueSource = src;
+        this.activeDialogueHasBuffer = true;
+        this.dialogueStartCtxTime = startAt;
+        this.dialogueStartOffsetSec = safeOffset;
+        this.dialogueClipDurationSec = buf.duration;
+        this.dialogueEndCtxTime = startAt + Math.max(0, buf.duration - safeOffset);
         this._setMusicDucking(true);
         src.onended = () => {
           if (this.activeDialogueSource === src) {
             this.activeDialogueSource = null;
           }
           if (mySerial === this.dialogueSerial) {
+            this.dialogueStartCtxTime = 0;
+            this.dialogueStartOffsetSec = 0;
+            this.dialogueClipDurationSec = 0;
+            this.dialogueEndCtxTime = 0;
+            this.activeDialogueSpeaker = null;
+            this.activeDialogueText = '';
+            this.activeDialogueHasBuffer = false;
             this._setMusicDucking(false);
           }
         };
-        src.start(0);
+        src.start(startAt, safeOffset);
       };
 
       const cached = this.decodedVoiceCache.get(key);
@@ -623,6 +815,7 @@ export class AudioEngine {
       }
 
       this.isDecodingDialogue = true;
+      this.decodeStartMs = performance.now();
       void this._decodeVoiceClip(text).then((buf) => {
         if (mySerial !== this.dialogueSerial) return;
         this.isDecodingDialogue = false;
@@ -673,13 +866,19 @@ export class AudioEngine {
             break;
         }
 
+        const mySerial = this.dialogueSerial;
         this.dialogueFallbackEndMs = performance.now() + Math.min(8000, Math.max(1800, clean.length * 85));
         utt.onend = () => {
-          this.dialogueFallbackEndMs = 0;
+          if (mySerial === this.dialogueSerial) {
+            this.dialogueFallbackEndMs = 0;
+            this.activeDialogueSpeaker = null;
+          }
         };
         utt.onerror = () => {
-          this.dialogueFallbackEndMs = 0;
-          this._speakPersianPhonetic(speaker, clean, mood);
+          if (mySerial === this.dialogueSerial) {
+            this.dialogueFallbackEndMs = 0;
+            this._speakPersianPhonetic(speaker, clean, mood);
+          }
         };
         window.speechSynthesis.speak(utt);
         return;

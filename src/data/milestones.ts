@@ -287,6 +287,11 @@ const INFINITE_EVENTS = [
   { mult: 8.5, title: 'تورمِ مالتی‌ورس — دلار در بُعد چهارم!', speaker: 'dollar' as const, dialogue: 'تو بُعد چهارم هم داری دنبالم میای عمو؟! دمت گرم! 😂', vehicle: 'bigbang' as VehicleType, emoji: '🌌' },
 ];
 
+export const INFINITE_EVENTS_COUNT = INFINITE_EVENTS.length;
+export const INFINITE_SEG_SPAN = 185;
+export const INFINITE_WAVE_1_END_DISTANCE =
+  TURNING_POINT_300K_DISTANCE + INFINITE_EVENTS_COUNT * INFINITE_SEG_SPAN;
+
 export function getMilestoneAtDistance(distance: number): {
   milestone: Milestone;
   displayPrice: number;
@@ -311,7 +316,7 @@ export function getMilestoneAtDistance(distance: number): {
 
   // Infinite Mode (1406 -> Infinity!)
   const extraDist = Math.max(0, distance - TURNING_POINT_300K_DISTANCE);
-  const segSpan = 185;
+  const segSpan = INFINITE_SEG_SPAN;
   const segIndex = Math.floor(extraDist / segSpan);
   const segT = (extraDist % segSpan) / segSpan;
 

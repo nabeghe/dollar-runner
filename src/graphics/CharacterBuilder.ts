@@ -434,6 +434,7 @@ export type DollarBehaviorMode =
   | 'taunting'
   | 'sneaking_back'
   | 'poking'
+  | 'frozen'
   | 'caught'
   | 'zooming';
 
@@ -864,22 +865,31 @@ export class MrDollarRig {
     this.vehicleContainer.rotation.y = this.facingYaw;
 
     // Spin vehicle wheels, glowing saucers & flicker flames
-    const wheelSpd = mode === 'taunting' || mode === 'poking' ? 1.5 : mode === 'sneaking_back' ? -3.5 : 16;
+    const wheelSpd =
+      mode === 'frozen'
+        ? 0
+        : mode === 'taunting' || mode === 'poking'
+          ? 1.5
+          : mode === 'sneaking_back'
+            ? -3.5
+            : 16;
     for (const w of this.spinningWheels) {
       w.rotation.x -= wheelSpd * dt;
     }
+    const spinnerSpd = mode === 'frozen' ? 0 : 3.2;
     for (const hs of this.horizontalSpinners) {
-      hs.rotation.z += 3.2 * dt;
+      hs.rotation.z += spinnerSpd * dt;
     }
     for (const f of this.thrusterFlames) {
-      const s = mode === 'taunting' ? 0.35 : 0.85 + Math.random() * 0.55;
+      const s = mode === 'frozen' ? 0.25 : mode === 'taunting' ? 0.35 : 0.85 + Math.random() * 0.55;
       f.scale.set(1, s, 1);
     }
 
     // Gentle hover bob when airborne vehicle is cruising (vertical obstacle clearance is handled in root.position.y!)
-    const baseHover = isHoverVehicle && mode !== 'sneaking_back' && mode !== 'poking'
-      ? Math.sin(time * 3.8) * 0.22
-      : 0;
+    const baseHover =
+      isHoverVehicle && mode !== 'sneaking_back' && mode !== 'poking' && mode !== 'frozen'
+        ? Math.sin(time * 3.8) * 0.22
+        : 0;
 
     const rideSeatOffset = isFoot ? 0 : this.activeVehicle === 'scooter' ? 0.35 : 0.92;
     this.vehicleContainer.position.y = baseHover;
@@ -977,6 +987,23 @@ export class MrDollarRig {
       this.charGroup.rotation.z = Math.sin(time * 12) * 0.22;
       this.leftArm.rotation.z = -2.2 + Math.sin(time * 18) * 0.4;
       this.rightArm.rotation.z = 2.2 - Math.sin(time * 18) * 0.4;
+      return;
+    }
+
+    if (mode === 'frozen') {
+      // Frozen statue pose during Red-Light Doll / Stop freeze!
+      this.charGroup.rotation.set(0, this.facingYaw, 0);
+      if (isFoot) {
+        this.leftArm.rotation.set(0, 0, -0.15);
+        this.rightArm.rotation.set(0, 0, 0.15);
+        this.leftLeg.rotation.set(0, 0, 0);
+        this.rightLeg.rotation.set(0, 0, 0);
+      } else {
+        this.leftArm.rotation.set(-1.1, 0, 0);
+        this.rightArm.rotation.set(-1.1, 0, 0);
+        this.leftLeg.rotation.set(-0.6, 0, 0);
+        this.rightLeg.rotation.set(-0.6, 0, 0);
+      }
       return;
     }
 
@@ -1096,8 +1123,12 @@ export class CentralBankDollRig {
       return;
     }
 
+    const wasHidden = !this.root.visible;
     this.root.visible = true;
-    this.root.position.y += (0 - this.root.position.y) * Math.min(1, dt * 7);
+    if (wasHidden) {
+      this.headYaw = phase === 'red' ? 0 : Math.PI;
+    }
+    this.root.position.y += (0 - this.root.position.y) * Math.min(1, dt * 8.5);
 
     const targetYaw = phase === 'red' ? 0 : Math.PI;
     this.headYaw += (targetYaw - this.headYaw) * Math.min(1, dt * 11);

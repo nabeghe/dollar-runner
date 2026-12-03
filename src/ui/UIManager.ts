@@ -84,6 +84,7 @@ export class UIManager {
   private menuTotalTags!: HTMLElement;
 
   private pauseModal!: HTMLElement;
+  private infiniteWelcomeModal!: HTMLElement;
   private gameOverModal!: HTMLElement;
   private goRankBadge!: HTMLElement;
   private goReason!: HTMLElement;
@@ -259,45 +260,48 @@ export class UIManager {
       </div>
 
       <!-- ==================== MAIN MENU ==================== -->
-      <div class="modal-backdrop" id="menuModal">
+      <div class="modal-backdrop menu-backdrop" id="menuModal">
         <div class="modal-card menu-card">
-          <div class="game-logo-badge">✨ دوندهٔ دلار ۳D • گرگم به هوای ارزی</div>
           <h1 class="game-title">عمو ریال در تعقیب دلار</h1>
-          <p class="game-sub">
-            از <strong>۷۹۲ تومان (۱۳۸۰)</strong> تا نقطهٔ عطف <strong>۳۰۰,۰۰۰ تومان (آذر ۱۴۰۵)</strong> و سپس <strong>بی‌نهایت ∞</strong>!
-            آقای دلار جلوت فرار می‌کنه — با توربو بگیرش یا وسط ریل <strong>بایست</strong> تا برگرده تیکه بندازه و غافلگیرش کنی!
-          </p>
+          <p class="menu-tagline">از ۷۹۲ تومان تا ۳۰۰,۰۰۰ و بی‌نهایت ∞</p>
 
           <div class="menu-stats-strip">
-            <div class="mini-stat">🏆 رکورد: <strong id="menuHighScore">۰</strong></div>
-            <div class="mini-stat">💵 سقف دلار: <strong id="menuBestPrice">۷۹۲</strong></div>
-            <div class="mini-stat">🪙 سکه: <strong id="menuBankCoins">۰</strong></div>
-            <div class="mini-stat">🤝 لمس دلار: <strong id="menuTotalTags">۰</strong></div>
+            <div class="mini-stat" title="رکورد امتیاز">🏆 <strong id="menuHighScore">۰</strong></div>
+            <div class="mini-stat" title="سقف قیمت دلار">💵 <strong id="menuBestPrice">۷۹۲</strong></div>
+            <div class="mini-stat" title="سکه بانک">🪙 <strong id="menuBankCoins">۰</strong></div>
+            <div class="mini-stat" title="دفعات لمس دلار">🤝 <strong id="menuTotalTags">۰</strong></div>
           </div>
 
-          <button class="btn-primary" id="btnStartStory">▶ شروع تعقیب از سال ۱۳۸۰ (۷۹۲ تومان)</button>
+          <button class="btn-primary" id="btnStartStory">▶ شروع بازی</button>
 
           <div class="menu-nav-grid">
-            <button class="nav-tile" id="btnOpenChapters"><span class="nt-icon">🗺️</span>انتخاب فصل</button>
+            <button class="nav-tile" id="btnOpenChapters"><span class="nt-icon">🗺️</span>فصل‌ها</button>
             <button class="nav-tile" id="btnOpenShop"><span class="nt-icon">👟</span>کارگاه و اسکین</button>
             <button class="nav-tile" id="btnOpenAlmanac"><span class="nt-icon">📊</span>تاریخچه و جوایز</button>
-            <button class="nav-tile" id="btnOpenHelp"><span class="nt-icon">❓</span>راهنما و کلیدها</button>
-            <button class="nav-tile" id="btnOpenSettings"><span class="nt-icon">⚙️</span>تنظیمات کامل</button>
-            <button class="nav-tile" id="btnOpenAbout"><span class="nt-icon">ℹ️</span>درباره و سازنده</button>
-          </div>
-
-          <div class="tip-box">
-            💡 <strong>رازِ گرفتنِ دلار:</strong> با کلیدهای <strong>۱ تا ۴</strong> (یا <strong>X</strong>) سرعت عمو ریال رو بین <strong>ایست / پیاده / هروله / بدو</strong> عوض کن!
-            اگه بایستی، آقای دلار برمی‌گرده جلو دماغت تیکه میندازه — همون لحظه بزن <strong>«⚡ بگیرش!»</strong> تا غافلگیرش کنی!
+            <button class="nav-tile" id="btnOpenHelp"><span class="nt-icon">❓</span>راهنما</button>
+            <button class="nav-tile" id="btnOpenSettings"><span class="nt-icon">⚙️</span>تنظیمات</button>
+            <button class="nav-tile" id="btnOpenAbout"><span class="nt-icon">ℹ️</span>درباره</button>
           </div>
 
           <div class="creator-footer">
-            <span>ساخته‌شده توسط <strong>هادی اکبرزاده</strong></span>
+            <span><strong>هادی اکبرزاده</strong></span>
             <span>•</span>
             <a href="https://herminal.ir" target="_blank" rel="noopener noreferrer">herminal.ir</a>
             <span>•</span>
             <a href="https://elatel.ir" target="_blank" rel="noopener noreferrer">elatel.ir</a>
           </div>
+        </div>
+      </div>
+
+      <!-- ==================== WELCOME TO INFINITE MODE MODAL ==================== -->
+      <div class="modal-backdrop hidden" id="infiniteWelcomeModal">
+        <div class="modal-card infinite-welcome-card">
+          <div class="game-logo-badge" style="border-color:rgba(250,204,21,0.7);color:#fde047;background:rgba(250,204,21,0.16)">🌌 رکوردزنی بی‌نهایت ∞</div>
+          <h2 style="font-size:clamp(1.45rem,3vw,2.05rem);font-weight:900;color:#fde047">به حالت بی‌نهایت خوش اومدی!</h2>
+          <p class="game-sub">
+            همهٔ دیالوگ‌های داستانی با موفقیت تموم شدن! از این لحظه به بعد دیگه هیچ دیالوگی تکرار نمیشه — به‌جز دیالوگ‌های گرفتنِ آقای دلار!
+          </p>
+          <button class="btn-primary" id="btnContinueInfinite">🚀 بزن بریم رکورد بزنیم!</button>
         </div>
       </div>
 
@@ -403,6 +407,7 @@ export class UIManager {
     this.menuTotalTags = $('menuTotalTags');
 
     this.pauseModal = $('pauseModal');
+    this.infiniteWelcomeModal = $('infiniteWelcomeModal');
     this.gameOverModal = $('gameOverModal');
     this.goRankBadge = $('goRankBadge');
     this.goReason = $('goReason');
@@ -445,6 +450,7 @@ export class UIManager {
     });
 
     $('btnResume').addEventListener('click', () => this.engine.togglePause());
+    $('btnContinueInfinite').addEventListener('click', () => this.engine.dismissInfiniteWelcome());
     $('btnPauseHelp').addEventListener('click', () => this._openSubModal('help'));
     $('btnPauseSettings').addEventListener('click', () => this._openSubModal('settings'));
     $('btnPauseRestart').addEventListener('click', () => {
@@ -558,6 +564,14 @@ export class UIManager {
         if (this.engine.gameState === 'playing' || this.engine.gameState === 'paused') {
           e.preventDefault();
           this.engine.togglePause();
+        }
+        return;
+      }
+
+      if (this.engine.gameState === 'infinite_welcome') {
+        if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+          e.preventDefault();
+          this.engine.dismissInfiniteWelcome();
         }
         return;
       }
@@ -697,6 +711,7 @@ export class UIManager {
       this.lastGameState = s.gameState;
       this.menuModal.classList.toggle('hidden', s.gameState !== 'menu');
       this.pauseModal.classList.toggle('hidden', s.gameState !== 'paused');
+      this.infiniteWelcomeModal.classList.toggle('hidden', s.gameState !== 'infinite_welcome');
       this.gameOverModal.classList.toggle('hidden', s.gameState !== 'gameover');
       this.cutsceneOverlay.classList.toggle('hidden', s.gameState !== 'cutscene');
       this.hudLayer.classList.toggle('hidden', s.gameState !== 'playing' && s.gameState !== 'paused');

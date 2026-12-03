@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { AudioEngine, type AudioSettings } from '../audio/AudioEngine';
+import { AudioEngine, type AudioSettings, type SuspendedDialogueVoice } from '../audio/AudioEngine';
 import {
   ACHIEVEMENTS,
   CHAPTERS,
@@ -12,6 +12,7 @@ import {
   DOLLAR_TAUNT_LINES,
   GAME_OVER_EPITAPHS,
   HISTORICAL_MILESTONES,
+  INFINITE_WAVE_1_END_DISTANCE,
   RIAL_HURT_LINES,
   RIAL_TAG_LINES,
   SKINS,
@@ -45,7 +46,7 @@ import {
 
 const STORAGE_KEY = 'dollar_runner_3d_save_v1';
 
-export type GameState = 'menu' | 'playing' | 'cutscene' | 'paused' | 'gameover';
+export type GameState = 'menu' | 'playing' | 'cutscene' | 'infinite_welcome' | 'paused' | 'gameover';
 export type RunMode = 'auto' | 'manual';
 export type PaceState = 'stop' | 'walk' | 'jog' | 'run';
 export type QualityPreset = 'auto' | 'low' | 'medium' | 'high';
@@ -277,21 +278,43 @@ export class GameEngine {
   private powerupCooldown = 6.5;
 
   // Special Scenarios & Overlays
-  private dollEvent: { phase: 'none' | 'warning' | 'red'; timer: number; punished: boolean } = {
+  private pendingDollFreeze = false;
+  private dollEvent: {
+    phase: 'none' | 'warning' | 'red';
+    timer: number;
+    redElapsed: number;
+    punished: boolean;
+    introText: string | null;
+    introStarted: boolean;
+    redText: string;
+    redStarted: boolean;
+  } = {
     phase: 'none',
     timer: 0,
+    redElapsed: 0,
     punished: false,
+    introText: null,
+    introStarted: false,
+    redText: 'چراغ قرمز! تکون نخور و بایست!!',
+    redStarted: false,
   };
   private dialogue: DialogueBannerState | null = null;
-  private queuedDialogue: {
+  private isCatchDialogueActive = false;
+  private suspendedDialogue: {
+    banner: DialogueBannerState;
+    voice: SuspendedDialogueVoice | null;
+  } | null = null;
+  private dialogueQueue: {
     speaker: DialogueBannerState['speaker'];
     speakerName: string;
     avatar: string;
     text: string;
     duration: number;
     mood: string;
-  } | null = null;
+  }[] = [];
   private dialogueQueuePause = 0;
+  private infiniteWelcomeShown = false;
+  private infiniteNoMoreStoryDialogues = false;
   private chapterBanner: { title: string; subtitle: string; color: string; timer: number } | null = null;
   private achievementToast: { title: string; icon: string; reward: number; timer: number } | null = null;
   private turningPointBanner: { timer: number } | null = null;
@@ -570,7 +593,7 @@ export class GameEngine {
     this.invulnTimer = 1.4;
     this.maxHearts = 5 + (this.saveData.upgrades.tea_flask || 0);
     this.hearts = this.maxHearts;
-    this.turbo = (this.saveData.upgrades.sneakers || 0) * 8;
+    this.turbo = (this.saveData.upgrades.sneakers || 0) * 4;
     this.hasShield = false;
     this.magnetTimer = 0;
     this.bankAngle = 0;
@@ -602,10 +625,28 @@ export class GameEngine {
     this.dollarBubbleTimer = 0;
     this.caughtSlowMoTimer = 0;
 
-    this.dollEvent = { phase: 'none', timer: 0, punished: false };
+    this.pendingDollFreeze = false;
+    this.dollEvent = {
+      phase: 'none',
+      timer: 0,
+      redElapsed: 0,
+      punished: false,
+      introText: null,
+      introStarted: false,
+      redText: 'چراغ قرمز! تکون نخور و بایست!!',
+      redStarted: false,
+    };
+    this.audio.preloadDialogue(this.dollEvent.redText);
+    for (const line of DOLLAR_CAUGHT_LINES) {
+      this.audio.preloadDialogue(line);
+    }
     this.dialogue = null;
-    this.queuedDialogue = null;
+    this.isCatchDialogueActive = false;
+    this.suspendedDialogue = null;
+    this.dialogueQueue = [];
     this.dialogueQueuePause = 0;
+    this.infiniteWelcomeShown = false;
+    this.infiniteNoMoreStoryDialogues = false;
     this.turningPointBanner = null;
     this.pendingCutsceneId = null;
     this.pendingBarrier = null;
@@ -647,9 +688,15 @@ export class GameEngine {
     this.activeCutscene = null;
     this.pendingCutsceneId = null;
     this.pendingBarrier = null;
+    this.pendingDollFreeze = false;
+    this.dollEvent.phase = 'none';
     this.dialogue = null;
-    this.queuedDialogue = null;
+    this.isCatchDialogueActive = false;
+    this.suspendedDialogue = null;
+    this.dialogueQueue = [];
     this.dialogueQueuePause = 0;
+    this.infiniteWelcomeShown = false;
+    this.infiniteNoMoreStoryDialogues = false;
     this.gameState = 'menu';
     this.audio.setMood('menu');
     this.audio.setPlaying(false);
@@ -955,7 +1002,7 @@ export class GameEngine {
     // In 'fast' mode, only show short dialogue banner instead of pausing for full camera cutscene (except 300k!)
     if (pref === 'fast' && id !== 'turning_point_300k') {
       const b = def.beats[0];
-      this._showDialogue(b.speaker, b.speakerName, b.avatar, b.text, 6.8);
+      this._playOrEnqueueDialogue(b.speaker, b.speakerName, b.avatar, b.text, 6.8, b.voiceMood);
       return;
     }
 
@@ -969,8 +1016,11 @@ export class GameEngine {
     // Clear all obstacles and settle characters cleanly onto the open center track so cutscenes NEVER clip into trains/obstacles!
     this._clearAllObstaclesForStage();
     this.pendingCutsceneId = null;
+    this.dollEvent.phase = 'none';
     this.dialogue = null;
-    this.queuedDialogue = null;
+    this.isCatchDialogueActive = false;
+    this.suspendedDialogue = null;
+    this.dialogueQueue = [];
     this.dialogueQueuePause = 0;
     this.lane = 1;
     this.prevLane = 1;
@@ -1027,17 +1077,44 @@ export class GameEngine {
     if (this.barrier) {
       this.barrier.mesh.visible = true;
     }
-    if (this.pendingBarrier) {
+    if (this.pendingDollFreeze) {
+      this.pendingDollFreeze = false;
+      this._beginDollEvent(null);
+    }
+    if (this.pendingBarrier && this.dollEvent.phase === 'none') {
       const pb = this.pendingBarrier;
       this.pendingBarrier = null;
       this._spawnBarrier(pb.label, pb.subLabel);
     }
-    if (this.dollEvent.phase === 'warning') {
-      this.audio.playDollChant(false);
-    }
     if (finishedId === 'turning_point_300k') {
       this.turningPointBanner = { timer: 4.5 };
     }
+    this._emitHud(true);
+  }
+
+  public dismissInfiniteWelcome(): void {
+    if (this.gameState !== 'infinite_welcome') return;
+    this.gameState = 'playing';
+    this.lastFrameTs = performance.now();
+    this.invulnTimer = Math.max(this.invulnTimer, 1.5);
+    this.audio.setPlaying(true);
+    this.audio.playUiClick();
+    this._emitHud(true);
+  }
+
+  private _triggerInfiniteWelcome(): void {
+    this.infiniteWelcomeShown = true;
+    this.infiniteNoMoreStoryDialogues = true;
+    this.dialogue = null;
+    this.isCatchDialogueActive = false;
+    this.suspendedDialogue = null;
+    this.dialogueQueue = [];
+    this.dialogueQueuePause = 0;
+    this.gameState = 'infinite_welcome';
+    this.audio.setPlaying(false);
+    this.audio.stopDialogueVoice();
+    this.audio.playCelebrate();
+    this.world.spawnBurst(this.playerX, 2.5, -4, 42, [0xfacc15, 0x38bdf8, 0xc084fc, 0x22e58b], 12, 10, 1.3);
     this._emitHud(true);
   }
 
@@ -1169,7 +1246,9 @@ export class GameEngine {
     const dMode: DollarBehaviorMode =
       beat.voiceMood === 'panic' ? 'caught' : beat.speaker === 'dollar' ? 'taunting' : 'fleeing';
     this.dollarRig.update(rawDt, this.animTime, dMode, 0);
-    this.dollRig.update(rawDt, this.animTime, beat.cameraMode === 'doll_tower' ? 'red' : 'none');
+    const cutsceneDollPhase =
+      beat.cameraMode === 'doll_tower' ? 'red' : this.activeCutscene.def.id === 'doll_4200' ? 'warning' : 'none';
+    this.dollRig.update(rawDt, this.animTime, cutsceneDollPhase);
 
     // Dynamic 3D Cinema Camera Choreography!
     const targetPos = new THREE.Vector3();
@@ -1233,9 +1312,29 @@ export class GameEngine {
     this.forwardSpeed += (targetSpeed - this.forwardSpeed) * Math.min(1, dt * accel);
     if (targetSpeed === 0 && this.forwardSpeed < 0.6) this.forwardSpeed = 0;
 
-    // Advance distance & score
+    // Advance distance & score (gating chapter / Infinite Wave 1 transitions until all current dialogues complete!)
     const distStep = this.forwardSpeed * dt;
-    this.distance += distStep;
+    const prevSnap = getMilestoneAtDistance(this.distance);
+    let nextDistance = this.distance + distStep;
+    const nextSnap = getMilestoneAtDistance(nextDistance);
+    const crossingChapter = nextSnap.milestone.chapterId !== this.currentChapterId;
+    const crossingInfiniteLoop = !this.infiniteWelcomeShown && nextDistance >= INFINITE_WAVE_1_END_DISTANCE;
+
+    if ((crossingChapter || crossingInfiniteLoop) && this._hasPendingChapterDialogues()) {
+      const boundaryDist = crossingChapter
+        ? prevSnap.milestone.endDistance - 0.05
+        : INFINITE_WAVE_1_END_DISTANCE - 0.05;
+      nextDistance = Math.max(this.distance, boundaryDist);
+    }
+
+    this.distance = nextDistance;
+    const activeSnap = getMilestoneAtDistance(this.distance);
+    const activeM = activeSnap.milestone;
+
+    if (!this.infiniteWelcomeShown && !this._hasPendingChapterDialogues() && this.distance >= INFINITE_WAVE_1_END_DISTANCE) {
+      this._triggerInfiniteWelcome();
+      return;
+    }
 
     if (this.runMode === 'manual' && this.paceState === 'run') {
       this.manualRunDistance += distStep;
@@ -1250,15 +1349,15 @@ export class GameEngine {
     }
 
     // Track best historical price & distance achievements
-    if (snap.displayPrice > this.saveData.bestPrice) {
-      this.saveData.bestPrice = Math.round(snap.displayPrice);
+    if (activeSnap.displayPrice > this.saveData.bestPrice) {
+      this.saveData.bestPrice = Math.round(activeSnap.displayPrice);
     }
     if (this.distance > this.saveData.bestDistance) {
       this.saveData.bestDistance = Math.round(this.distance);
     }
-    if (snap.displayPrice >= 10000) this._unlockAchievement('reach_10k');
-    if (snap.displayPrice >= 100000) this._unlockAchievement('reach_100k');
-    if (snap.displayPrice >= 1000000) this._unlockAchievement('reach_1m');
+    if (activeSnap.displayPrice >= 10000) this._unlockAchievement('reach_10k');
+    if (activeSnap.displayPrice >= 100000) this._unlockAchievement('reach_100k');
+    if (activeSnap.displayPrice >= 1000000) this._unlockAchievement('reach_1m');
 
     // Detect crossing the 300,000 Toman Mid-Game Turning Point!
     if (!this.reached300kThisRun && this.distance >= TURNING_POINT_300K_DISTANCE - 10) {
@@ -1271,14 +1370,14 @@ export class GameEngine {
     }
 
     // Audio mood adapts to stopped idle vs current inflation phase!
-    const musicMood = this.paceState === 'stop' && this.dollEvent.phase === 'none' ? 'stopped_idle' : m.phase;
+    const musicMood = this.paceState === 'stop' && this.dollEvent.phase === 'none' ? 'stopped_idle' : activeM.phase;
     this.audio.setMood(musicMood);
     this.audio.update(this.lungeTimer > 0 ? 1.25 : this.paceState === 'walk' ? 0.78 : this.paceState === 'jog' ? 0.9 : 1.0);
 
     // 2. Milestone Transitions!
-    if (m.index !== this.lastMilestoneIdx) {
-      this.lastMilestoneIdx = m.index;
-      this._onMilestoneEnter(m, false);
+    if (activeM.index !== this.lastMilestoneIdx) {
+      this.lastMilestoneIdx = activeM.index;
+      this._onMilestoneEnter(activeM, false);
       // CRITICAL: If milestone entered a 3D Cutscene, stop this gameplay frame immediately so spawner/obstacles don't run on frame 0!
       if ((this.gameState as GameState) !== 'playing') return;
     }
@@ -1286,7 +1385,7 @@ export class GameEngine {
     // 3. Update Timers
     if (this.turboCooldown > 0) this.turboCooldown = Math.max(0, this.turboCooldown - dt);
     if (this.forwardSpeed > 6) {
-      this.turbo = Math.min(100, this.turbo + dt * (1.1 + (this.saveData.upgrades.sneakers || 0) * 0.28));
+      this.turbo = Math.min(100, this.turbo + dt * (0.28 + (this.saveData.upgrades.sneakers || 0) * 0.07));
     }
     if (this.lungeTimer > 0) this.lungeTimer = Math.max(0, this.lungeTimer - dt);
     if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
@@ -1303,26 +1402,49 @@ export class GameEngine {
       this.dialogue.timer -= rawDt;
       // Never hide or cut off the dialogue banner while its Persian voice is still speaking!
       if (voiceStillPlaying) {
-        this.dialogue.timer = Math.max(this.dialogue.timer, 0.45);
+        this.dialogue.timer = Math.max(this.dialogue.timer, 0.35);
       } else if (this.dialogue.timer <= 0) {
         this.dialogue = null;
+        this.isCatchDialogueActive = false;
       }
     }
-    if (this.queuedDialogue && !voiceStillPlaying && !this.pendingCutsceneId) {
-      if (this.dialogue && this.dialogue.timer > 0.35) {
-        this.dialogue.timer = 0.35;
+    // Resume any dialogue that was smoothly paused when catching Mr. Dollar BEFORE advancing queued lines!
+    if (this.suspendedDialogue && !voiceStillPlaying) {
+      if (this.dialogue && this.dialogue.timer > 0.18) {
+        this.dialogue.timer = 0.18;
       }
       if (!this.dialogue) {
         this.dialogueQueuePause += rawDt;
-        if (this.dialogueQueuePause >= 0.16) {
-          const nextD = this.queuedDialogue;
-          this.queuedDialogue = null;
+        if (this.dialogueQueuePause >= 0.1) {
+          const saved = this.suspendedDialogue;
+          this.suspendedDialogue = null;
           this.dialogueQueuePause = 0;
-          this._showDialogue(nextD.speaker, nextD.speakerName, nextD.avatar, nextD.text, nextD.duration, true, nextD.mood, false);
+          this._resumeSuspendedDialogue(saved);
         }
       }
-    } else if (!this.queuedDialogue) {
-      this.dialogueQueuePause = 0;
+    } else if (!this.suspendedDialogue) {
+      // Keep queued dialogues intact; only wait for the doll's own Red-Light announcement once her warning has started.
+      const holdQueueForDollRed =
+        this.dollEvent.phase === 'red' ||
+        (this.dollEvent.phase === 'warning' && this.dollEvent.introStarted);
+      if (this.dialogueQueue.length > 0 && !voiceStillPlaying && !holdQueueForDollRed) {
+        if (this.dialogue && this.dialogue.timer > 0.25) {
+          this.dialogue.timer = 0.25;
+        }
+        if (!this.dialogue) {
+          this.dialogueQueuePause += rawDt;
+          if (this.dialogueQueuePause >= 0.1) {
+            const nextD = this.dialogueQueue[0];
+            if (!this.audio.isDialoguePlaying()) {
+              this.dialogueQueue.shift();
+              this.dialogueQueuePause = 0;
+              this._showDialogue(nextD.speaker, nextD.speakerName, nextD.avatar, nextD.text, nextD.duration, true, nextD.mood, false);
+            }
+          }
+        }
+      } else if (this.dialogueQueue.length === 0) {
+        this.dialogueQueuePause = 0;
+      }
     }
     if (this.chapterBanner) {
       this.chapterBanner.timer -= rawDt;
@@ -1338,26 +1460,29 @@ export class GameEngine {
     }
 
     // 4. Update World Scenery
-    this.world.updateWorld(dt, this.animTime, this.forwardSpeed, m.biome);
+    this.world.updateWorld(dt, this.animTime, this.forwardSpeed, activeM.biome);
 
     // 5. Update Player Physics & Roof Support
-    this._updatePlayerPhysics(dt, m);
+    this._updatePlayerPhysics(dt, activeM);
 
     // 6. Update Red-Light Doll Challenge
-    this._updateDollEvent(dt);
+    this._updateDollEvent(dt, rawDt);
 
     // 7. Spawn & Update Obstacles, Collectibles, Psychological Barriers FIRST so Mr. Dollar sees exact same-frame obstacle positions!
-    this._updateSpawner(dt, distStep, m);
+    this._updateSpawner(dt, distStep, activeM);
     this._updateBarrier(dt);
     this._updateCollectibles(dt);
     this._updateObstacles(dt);
 
-    // If a cutscene was waiting for nearby obstacles AND any active voice to finish cleanly, launch it now on a spotless stage!
+    // If a cutscene was waiting for nearby obstacles AND any active voice/doll event to finish cleanly, launch it now on a spotless stage!
     if (this.pendingCutsceneId) {
       this.pendingCutsceneWait += rawDt;
       const trackReady = !this._hasObstaclesOnTrack() || this.pendingCutsceneWait >= 2.8;
-      const voiceReady = !this.audio.isDialoguePlaying() || this.pendingCutsceneWait >= 4.2;
-      if (trackReady && voiceReady) {
+      const voiceReady =
+        (!this.audio.isDialoguePlaying() && !this.dialogue && this.dialogueQueue.length === 0 && !this.suspendedDialogue) ||
+        this.pendingCutsceneWait >= 12.0;
+      const dollReady = this.dollEvent.phase === 'none';
+      if (trackReady && voiceReady && dollReady) {
         const id = this.pendingCutsceneId;
         this.pendingCutsceneId = null;
         this.pendingCutsceneWait = 0;
@@ -1367,10 +1492,24 @@ export class GameEngine {
     }
 
     // 8. Update Mr. Dollar "گرگم به هوا" AI + Full 3D Obstacle Physics (Jump / Duck / Train Roofs / Dodge!)
-    this._updateDollarAI(dt, rawDt, m);
+    this._updateDollarAI(dt, rawDt, activeM);
 
     // 9. Update Dynamic Subway Surfers Camera
-    this._updateGameplayCamera(rawDt, m);
+    this._updateGameplayCamera(rawDt, activeM);
+  }
+
+  private _hasPendingChapterDialogues(): boolean {
+    return (
+      this.dialogue !== null ||
+      this.audio.isDialoguePlaying() ||
+      this.dialogueQueue.length > 0 ||
+      this.suspendedDialogue !== null ||
+      this.dollEvent.phase !== 'none' ||
+      this.pendingDollFreeze ||
+      this.pendingCutsceneId !== null ||
+      this.pendingBarrier !== null ||
+      (this.barrier !== null && !this.barrier.smashed)
+    );
   }
 
   private _onMilestoneEnter(m: Milestone, isInitial: boolean): void {
@@ -1406,24 +1545,19 @@ export class GameEngine {
     }
     this.dollarRig.setCoronaMask(m.gag === 'corona');
 
+    const cutPref = this.saveData.settings.cutscenes;
+    const willPlayFullCutscene = Boolean(
+      m.cutsceneId && (cutPref === 'full' || (cutPref === 'fast' && m.cutsceneId === 'turning_point_300k'))
+    );
+
     // Psychological Barrier Wall!
-    // If this milestone ALSO has a cutscene, queue the barrier so it appears cleanly right AFTER the cutscene ends
-    // (including when starting a chapter directly at a milestone like 1397/01 ارز جهانگیری ۴,۲۰۰!).
+    // If this milestone ALSO opens a full cutscene or Red-Light Doll, queue the barrier so it appears cleanly right AFTER!
     if (m.barrier && (!isInitial || Boolean(m.cutsceneId))) {
       const sub = `${toPersianDigits(m.date)} • ${formatToman(m.price)} تومان`;
-      if (m.cutsceneId && this.saveData.settings.cutscenes !== 'off') {
+      if (willPlayFullCutscene || m.gag === 'doll_freeze') {
         this.pendingBarrier = { label: m.barrier, subLabel: sub };
       } else {
         this._spawnBarrier(m.barrier, sub);
-      }
-    }
-
-    // Red-Light Central Bank Doll Event (ارز جهانگیری ۴,۲۰۰)!
-    if (m.gag === 'doll_freeze' && (!isInitial || Boolean(m.cutsceneId))) {
-      this._clearNearbyObstaclesForFairness();
-      this.dollEvent = { phase: 'warning', timer: m.cutsceneId ? 2.25 : 1.85, punished: false };
-      if (!m.cutsceneId) {
-        this.audio.playDollChant(false);
       }
     }
 
@@ -1436,31 +1570,39 @@ export class GameEngine {
       }
     }
 
+    // After all story/wave-1 dialogues end in Pure Infinite Mode, no story, cutscene, or doll dialogues repeat!
+    if (this.infiniteNoMoreStoryDialogues) {
+      return;
+    }
+
     // Cutscene or readable comic Dialogue Banner!
+    let dollIntroText: string | null = null;
     if (m.cutsceneId) {
-      // Never cut into a cutscene while obstacles remain on track or current voice hasn't finished!
-      if (!isInitial && (this._hasObstaclesOnTrack() || this.audio.isDialoguePlaying()) && this.saveData.settings.cutscenes === 'full') {
+      // Never cut into a cutscene while obstacles remain on track or current voice/doll hasn't finished!
+      if (!isInitial && willPlayFullCutscene && (this._hasObstaclesOnTrack() || this.audio.isDialoguePlaying() || this.dialogueQueue.length > 0 || this.suspendedDialogue !== null || this.dollEvent.phase !== 'none')) {
         this.pendingCutsceneId = m.cutsceneId;
         this.pendingCutsceneWait = 0;
       } else {
         this._startCutscene(m.cutsceneId);
       }
+      if (!willPlayFullCutscene && cutPref === 'fast') {
+        dollIntroText = CUTSCENES[m.cutsceneId]?.beats[0]?.text ?? null;
+      }
     } else {
       const spInfo = this._speakerMeta(m.speaker);
       const mood = m.speaker === 'dollar' ? 'taunt' : m.speaker === 'doll' ? 'doll' : 'normal';
-      if (!isInitial && (this.audio.isDialoguePlaying() || (this.dialogue && this.dialogue.timer > 0.45))) {
-        // Queue the next milestone dialogue cleanly instead of chopping off the active speech!
-        this.queuedDialogue = {
-          speaker: m.speaker,
-          speakerName: spInfo.name,
-          avatar: spInfo.avatar,
-          text: m.dialogue,
-          duration: 5.5,
-          mood,
-        };
+      this._playOrEnqueueDialogue(m.speaker, spInfo.name, spInfo.avatar, m.dialogue, 5.5, mood);
+      if (m.gag === 'doll_freeze') {
+        dollIntroText = m.dialogue;
+      }
+    }
+
+    // Red-Light Central Bank Doll Event (ارز جهانگیری ۴,۲۰۰)!
+    if (m.gag === 'doll_freeze' && (!isInitial || Boolean(m.cutsceneId))) {
+      if (willPlayFullCutscene) {
+        this.pendingDollFreeze = true;
       } else {
-        this.queuedDialogue = null;
-        this._showDialogue(m.speaker, spInfo.name, spInfo.avatar, m.dialogue, 5.5, true, mood, false);
+        this._beginDollEvent(dollIntroText);
       }
     }
   }
@@ -1474,6 +1616,102 @@ export class GameEngine {
     }
   }
 
+  private _enqueueDialogue(
+    item: {
+      speaker: DialogueBannerState['speaker'];
+      speakerName: string;
+      avatar: string;
+      text: string;
+      duration: number;
+      mood: string;
+    },
+    toFront = false
+  ): void {
+    if (this.dialogue?.text === item.text || this.dialogueQueue.some((q) => q.text === item.text)) {
+      return;
+    }
+    this.audio.preloadDialogue(item.text);
+    if (toFront) {
+      this.dialogueQueue.unshift(item);
+    } else {
+      this.dialogueQueue.push(item);
+    }
+  }
+
+  private _playOrEnqueueDialogue(
+    speaker: DialogueBannerState['speaker'],
+    speakerName: string,
+    avatar: string,
+    text: string,
+    duration = 5.5,
+    mood = 'normal',
+    toFront = false
+  ): void {
+    this.audio.preloadDialogue(text);
+    const busy =
+      this.audio.isDialoguePlaying() ||
+      (this.dialogue !== null && this.dialogue.timer > 0.35) ||
+      this.suspendedDialogue !== null ||
+      this.dialogueQueue.length > 0;
+    if (!busy && !this.pendingCutsceneId) {
+      this._showDialogue(speaker, speakerName, avatar, text, duration, true, mood, false);
+    } else {
+      this._enqueueDialogue({ speaker, speakerName, avatar, text, duration, mood }, toFront);
+    }
+  }
+
+  private _hasActiveStoryLock(): boolean {
+    return (
+      this.dialogue !== null ||
+      this.suspendedDialogue !== null ||
+      this.dialogueQueue.length > 0 ||
+      this.dollEvent.phase !== 'none' ||
+      this.pendingCutsceneId !== null ||
+      this.activeCutscene !== null
+    );
+  }
+
+  private _canPlayBackgroundBubbleVoice(): boolean {
+    return !this.infiniteNoMoreStoryDialogues && !this._hasActiveStoryLock() && !this.audio.isDialoguePlaying();
+  }
+
+  private _speakBubbleVoice(text: string, mood = 'taunt'): void {
+    if (!this._canPlayBackgroundBubbleVoice()) return;
+    this.audio.speakDialogue('dollar', text, mood, false);
+  }
+
+  private _showSyncedBackgroundBubble(text: string, duration: number, mood = 'taunt'): void {
+    if (!this._canPlayBackgroundBubbleVoice()) return;
+    this._setDollarBubble(text, duration);
+    this.audio.speakDialogue('dollar', text, mood, false);
+  }
+
+  private _triggerInteractiveDollarBubble(text: string, duration: number, mood = 'taunt'): void {
+    if (this.infiniteNoMoreStoryDialogues || this._hasActiveStoryLock()) return;
+    this._setDollarBubble(text, duration);
+    if (this.audio.isDialoguePlaying()) {
+      // Smoothly crossfade out Mr. Dollar's prior background bubble voice so new stop/resume lines never go silent!
+      this.audio.pauseCurrentDialogueSmoothly();
+      this.audio.speakDialogue('dollar', text, mood, true, 0.04, 0.06);
+    } else {
+      this.audio.speakDialogue('dollar', text, mood, false);
+    }
+  }
+
+  private _resumeSuspendedDialogue(saved: {
+    banner: DialogueBannerState;
+    voice: SuspendedDialogueVoice | null;
+  }): void {
+    this.isCatchDialogueActive = false;
+    this.dialogue = {
+      ...saved.banner,
+      timer: Math.max(1.8, saved.banner.timer),
+    };
+    if (saved.voice) {
+      this.audio.resumeDialogueVoice(saved.voice, 0.16);
+    }
+  }
+
   private _showDialogue(
     speaker: DialogueBannerState['speaker'],
     speakerName: string,
@@ -1482,14 +1720,16 @@ export class GameEngine {
     duration = 5.5,
     speak = true,
     mood = 'normal',
-    allowInterrupt = false
+    allowInterrupt = false,
+    delaySec = 0,
+    fadeInSec = 0.03
   ): void {
-    if (!allowInterrupt && (this.audio.isDialoguePlaying() || (this.dialogue && this.dialogue.timer > 0.45))) {
+    if (!allowInterrupt && (this.audio.isDialoguePlaying() || (this.dialogue && this.dialogue.timer > 0.35))) {
       return;
     }
     this.dialogue = { speaker, speakerName, avatar, text, timer: duration, maxTimer: duration };
     if (speak) {
-      this.audio.speakDialogue(speaker, text, mood, allowInterrupt);
+      this.audio.speakDialogue(speaker, text, mood, allowInterrupt, delaySec, fadeInSec);
     }
   }
 
@@ -1683,7 +1923,7 @@ export class GameEngine {
         this.dollarStateTimer = 1.15;
         const escLine = pickRandom(DOLLAR_ESCAPE_LINES);
         this._setDollarBubble(escLine, 3.0);
-        this.audio.speakDialogue('dollar', escLine, 'laugh', false);
+        this._speakBubbleVoice(escLine, 'laugh');
         this.world.spawnBurst(this.dollarX, this.dollarY + 1.5, this.dollarZ, 24, [0x22e58b, 0xfacc15, 0xffffff], 9, 7, 1.0);
       }
       this._syncDollarRig(dt);
@@ -1702,11 +1942,42 @@ export class GameEngine {
       return;
     }
 
-    // 3. Check if Uncle Rial STOPPED (triggers hilarious brake → taunt → sneak back → poke routine!)
+    // 3. Red-Light Doll Freeze!
+    // During Jahangiri Doll alert, freeze Mr. Dollar on Red Light OR as soon as Uncle Rial hits Stop!
+    const shouldFreezeForDoll =
+      this.dollEvent.phase === 'red' || (this.dollEvent.phase !== 'none' && this.paceState === 'stop');
+    if (shouldFreezeForDoll) {
+      this.dollarMode = 'frozen';
+      this.idleStopTimer = 0;
+      this.dollarRollTimer = 0;
+      const supportY = this._computeDollarSupportGroundY(this.dollarX, this.dollarZ, this.dollarY);
+      this.dollarGroundY = supportY;
+      if (this.dollarY > supportY) {
+        this.dollarVy -= 41.0 * dt;
+        this.dollarY += this.dollarVy * dt;
+        if (this.dollarY <= supportY) {
+          this.dollarY = supportY;
+          this.dollarVy = 0;
+          this.dollarGrounded = true;
+        }
+      } else {
+        this.dollarY = supportY;
+        this.dollarVy = 0;
+        this.dollarGrounded = true;
+      }
+      this._syncDollarRig(dt);
+      return;
+    }
+
+    // 4. Check if Uncle Rial STOPPED (triggers hilarious brake → taunt → sneak back → poke routine!)
     const playerIsStopped = this.paceState === 'stop' && this.forwardSpeed < 1.2 && this.dollEvent.phase === 'none';
 
     if (playerIsStopped) {
       this.idleStopTimer += rawDt;
+
+      if (this.dollarMode === 'frozen') {
+        this.dollarMode = 'fleeing';
+      }
 
       if (this.dollarMode === 'fleeing') {
         // Pull away slightly first, then realize Uncle Rial stopped!
@@ -1716,16 +1987,21 @@ export class GameEngine {
           this.dollarStateTimer = 0.55;
           this.audio.playCarBrakeSkid();
           this.world.spawnBurst(this.dollarX, 0.3, this.dollarZ, 12, [0xe2e8f0, 0xfef08a], 4, 2, 0.8);
+          for (const line of DOLLAR_TAUNT_LINES) this.audio.preloadDialogue(line);
+          for (const line of DOLLAR_SNEAK_BACK_LINES) this.audio.preloadDialogue(line);
+          this.audio.preloadDialogue('اِه بیدار شد!! فرار کن!! 😱');
+          this.audio.preloadDialogue('آها اومدی؟! بپر دنبالم! 😎');
         }
       } else if (this.dollarMode === 'braking') {
         this.dollarStateTimer -= rawDt;
-        if (this.dollarStateTimer <= 0) {
+        // Wait briefly if a story dialogue is finishing so the taunt bubble + audio appear together,
+        // without blocking Stop-and-Ambush too long if a multi-line chapter dialogue is playing.
+        if (this.dollarStateTimer <= 0 && (!this._hasActiveStoryLock() || this.dollarStateTimer <= -1.6)) {
           this.dollarMode = 'taunting';
           this.dollarStateTimer = 2.6;
           this.dollarLane = this._pickBestLaneForDollar(this.lane, this.dollarZ, false);
           const taunt = pickRandom(DOLLAR_TAUNT_LINES);
-          this._setDollarBubble(taunt, 3.6);
-          this.audio.speakDialogue('dollar', taunt, 'taunt', false);
+          this._triggerInteractiveDollarBubble(taunt, 3.6, 'taunt');
         }
       } else if (this.dollarMode === 'taunting') {
         this.dollarStateTimer -= rawDt;
@@ -1737,9 +2013,8 @@ export class GameEngine {
           // Now he gets curious & tiptoes slowly BACK toward Uncle Rial!!
           this.dollarMode = 'sneaking_back';
           const sneakLine = pickRandom(DOLLAR_SNEAK_BACK_LINES);
-          this._setDollarBubble(sneakLine, 3.8);
           this.audio.playDollarSneak();
-          this.audio.speakDialogue('dollar', sneakLine, 'taunt', false);
+          this._triggerInteractiveDollarBubble(sneakLine, 3.8, 'taunt');
         }
       } else if (this.dollarMode === 'sneaking_back') {
         // Cute slow tiptoe approaching Uncle Rial (steering around any parked trains cleanly!)
@@ -1749,11 +2024,8 @@ export class GameEngine {
           this.dollarZ = -4.8;
           this.dollarMode = 'poking';
           this.dollarStateTimer = 3.2; // Generous window for player to AMBUSH him!
-          if (!this.audio.isDialoguePlaying()) {
-            const pokeLine = pickRandom(DOLLAR_POKE_LINES);
-            this._setDollarBubble(pokeLine, 3.2);
-            this.audio.speakDialogue('dollar', pokeLine, 'taunt', false);
-          }
+          const pokeLine = pickRandom(DOLLAR_POKE_LINES);
+          this._showSyncedBackgroundBubble(pokeLine, 3.2, 'taunt');
         }
       } else if (this.dollarMode === 'poking') {
         this.dollarLane = this._pickBestLaneForDollar(this.lane, this.dollarZ, false);
@@ -1764,9 +2036,8 @@ export class GameEngine {
           this.dollarMode = 'zooming';
           this.dollarStateTimer = 1.25;
           const boop = pickRandom(DOLLAR_BOOP_ESCAPE_LINES);
-          this._setDollarBubble(boop, 3.0);
           this.audio.playDollarBoop();
-          this.audio.speakDialogue('dollar', boop, 'laugh', false);
+          this._triggerInteractiveDollarBubble(boop, 3.0, 'laugh');
           this.onPopup('👃 بوق زد رو دماغت در رفت!! 😂', '#facc15');
         }
       }
@@ -1785,13 +2056,13 @@ export class GameEngine {
         } else {
           // He gets startled and dashes back to fleeing!
           this.dollarMode = 'fleeing';
-          this._setDollarBubble('اِه بیدار شد!! فرار کن!! 😱', 2.2);
-          this.audio.speakDialogue('dollar', 'اِه بیدار شد!! فرار کن!! 😱', 'panic', false);
+          this._triggerInteractiveDollarBubble('اِه بیدار شد!! فرار کن!! 😱', 2.2, 'panic');
         }
       } else if (this.dollarMode === 'braking' || this.dollarMode === 'taunting' || this.dollarMode === 'sneaking_back') {
         this.dollarMode = 'fleeing';
-        this._setDollarBubble('آها اومدی؟! بپر دنبالم! 😎', 2.0);
-        this.audio.speakDialogue('dollar', 'آها اومدی؟! بپر دنبالم! 😎', 'taunt', false);
+        this._triggerInteractiveDollarBubble('آها اومدی؟! بپر دنبالم! 😎', 2.0, 'taunt');
+      } else if (this.dollarMode === 'frozen') {
+        this.dollarMode = 'fleeing';
       }
 
       // Dynamic chase distance!
@@ -1804,8 +2075,7 @@ export class GameEngine {
         if (this.dollarTauntCooldown <= 0) {
           this.dollarTauntCooldown = 6.0;
           const t = pickRandom(DOLLAR_TAUNT_LINES);
-          this._setDollarBubble(t, 3.6);
-          this.audio.speakDialogue('dollar', t, 'taunt', false);
+          this._showSyncedBackgroundBubble(t, 3.6, 'taunt');
         }
       } else if (this.paceState === 'jog') {
         targetZ = -18.0;
@@ -2211,6 +2481,9 @@ export class GameEngine {
   }
 
   private _setDollarBubble(text: string, duration: number): void {
+    if (this.infiniteNoMoreStoryDialogues && this.dollarMode !== 'caught') {
+      return;
+    }
     this.dollarBubbleText = text;
     this.dollarBubbleTimer = duration;
   }
@@ -2244,8 +2517,36 @@ export class GameEngine {
     const panicLine = pickRandom(DOLLAR_CAUGHT_LINES);
     const rialVictory = pickRandom(RIAL_TAG_LINES);
     this._setDollarBubble(panicLine, 2.8);
-    this.queuedDialogue = null;
-    this._showDialogue('dollar', 'آقای دلار (گیر افتاد!!)', '😱', panicLine, 3.2, true, 'panic', true);
+
+    // Smoothly pause any active non-catch dialogue so the Dollar-caught line plays IMMEDIATELY,
+    // and then seamlessly resume the paused dialogue right afterward!
+    const hadActiveDialogue = this.dialogue !== null || this.audio.isDialoguePlaying();
+    if (!this.isCatchDialogueActive && this.dialogue && !this.suspendedDialogue) {
+      const remVoice = this.audio.getRemainingDialogueSeconds();
+      const savedBanner: DialogueBannerState = {
+        ...this.dialogue,
+        timer: Math.max(1.5, this.dialogue.timer, remVoice > 0 ? remVoice + 0.35 : 0),
+      };
+      const savedVoice = this.audio.pauseCurrentDialogueSmoothly();
+      this.suspendedDialogue = { banner: savedBanner, voice: savedVoice };
+    } else if (hadActiveDialogue) {
+      // Catching again while a catch line or background taunt is active: fade smoothly before speaking the new catch line!
+      this.audio.pauseCurrentDialogueSmoothly();
+    }
+
+    this.isCatchDialogueActive = true;
+    this._showDialogue(
+      'dollar',
+      'آقای دلار (گیر افتاد!!)',
+      '😱',
+      panicLine,
+      3.2,
+      true,
+      'panic',
+      true,
+      hadActiveDialogue ? 0.06 : 0,
+      hadActiveDialogue ? 0.09 : 0.03
+    );
 
     this.onPopup(
       this.wasAmbushCatch
@@ -2262,37 +2563,121 @@ export class GameEngine {
     if (this.saveData.totalTags >= 5) {
       this._unlockAchievement('tag_5');
     }
-    // Queue Rial's celebratory quip AFTER Dollar finishes panicking so neither text nor voice cuts off!
-    if (Math.random() < 0.35) {
-      this.queuedDialogue = {
+
+    // If no prior dialogue is waiting to resume, occasionally follow with Uncle Rial's tag quip!
+    if (!this.suspendedDialogue && Math.random() < 0.45) {
+      this._enqueueDialogue({
         speaker: 'rial',
         speakerName: 'عمو ریال',
         avatar: '💪',
         text: rialVictory,
         duration: 2.8,
         mood: 'rial_hero',
-      };
+      });
     }
   }
 
   // ==================== RED-LIGHT DOLL EVENT ====================
-  private _updateDollEvent(dt: number): void {
+  private _beginDollEvent(introText: string | null): void {
+    this._clearNearbyObstaclesForFairness();
+    const redText = 'چراغ قرمز! تکون نخور و بایست!!';
+    this.audio.preloadDialogue(redText);
+    if (introText) {
+      this.audio.preloadDialogue(introText);
+    }
+
+    const decodedDur = introText ? this.audio.getClipDurationIfDecoded(introText) : null;
+    const initialWarnTimer = introText
+      ? decodedDur !== null
+        ? Math.max(2.2, decodedDur + 0.35)
+        : Math.max(2.8, Math.min(11.0, introText.length * 0.085))
+      : 2.5;
+
+    this.dollEvent = {
+      phase: 'warning',
+      timer: initialWarnTimer,
+      redElapsed: 0,
+      punished: false,
+      introText,
+      introStarted: introText ? this.dialogue?.text === introText : true,
+      redText,
+      redStarted: false,
+    };
+
+    if (!introText) {
+      this.audio.playDollChant(false);
+    }
+  }
+
+  private _updateDollEvent(dt: number, rawDt: number): void {
     this.dollRig.update(dt, this.animTime, this.dollEvent.phase);
     if (this.dollEvent.phase === 'none') return;
 
-    this.dollEvent.timer -= dt;
-    if (this.dollEvent.phase === 'warning' && this.dollEvent.timer <= 0) {
-      this.dollEvent.phase = 'red';
-      this.dollEvent.timer = 2.4;
-      this.audio.playDollChant(true);
-      this.audio.speakDialogue('doll', 'چراغ قرمز! تکون نخور و بایست!!', 'doll', true);
-      this.onPopup('🔴 چراغ قرمز! دکمه «ایست» رو بزن و تکون نخور!!', '#ef4444');
+    if (this.dollEvent.phase === 'warning') {
+      const intro = this.dollEvent.introText;
+      if (intro) {
+        if (this.dialogue?.text === intro) {
+          this.dollEvent.introStarted = true;
+        }
+        if (this.isCatchDialogueActive || this.suspendedDialogue?.banner.text === intro) {
+          // Hold warning countdown smoothly while an immediate Dollar-catch interruption finishes and resumes the doll's warning!
+          this.dollEvent.timer = Math.max(this.dollEvent.timer, 2.2);
+          return;
+        }
+        const stillInQueue = this.dialogueQueue.some((q) => q.text === intro);
+        if (!this.dollEvent.introStarted && stillInQueue) {
+          // Wait for any earlier dialogue to finish before counting down warning!
+          this.dollEvent.timer = Math.max(this.dollEvent.timer, 2.4);
+          return;
+        }
+
+        const activeDollVoice = this.audio.isDialoguePlaying() && this.audio.getActiveDialogueSpeaker() === 'doll';
+        if (activeDollVoice) {
+          const rem = this.audio.getRemainingDialogueSeconds();
+          this.dollEvent.timer = Math.max(0.25, rem > 0 ? rem + 0.25 : this.dollEvent.timer - rawDt);
+          return;
+        }
+      }
+
+      this.dollEvent.timer = Math.max(0, this.dollEvent.timer - rawDt);
+      if (this.dollEvent.timer <= 0) {
+        if (this.audio.isDialoguePlaying() || this.isCatchDialogueActive || this.suspendedDialogue !== null) {
+          this.dollEvent.timer = 0.25;
+          return;
+        }
+        const redText = this.dollEvent.redText;
+        const redDur = this.audio.getClipDurationIfDecoded(redText);
+        const redDuration = redDur !== null ? Math.max(3.6, redDur + 0.35) : 4.2;
+
+        this.dollEvent.phase = 'red';
+        this.dollEvent.redElapsed = 0;
+        this.dollEvent.redStarted = false;
+        this.dollEvent.timer = redDuration;
+
+        this.audio.playDollChant(true);
+        this._showDialogue('doll', 'عروسکِ ارز جهانگیری (۴۲۰۰)', '🔴', redText, redDuration, true, 'doll', true);
+        this.onPopup('🔴 چراغ قرمز! دکمه «ایست» رو بزن و تکون نخور!!', '#ef4444');
+      }
     } else if (this.dollEvent.phase === 'red') {
+      this.dollEvent.redElapsed += rawDt;
+      this.dollEvent.timer = Math.max(0, this.dollEvent.timer - rawDt);
+
+      const dollSpeaking = this.audio.isDialoguePlaying() && this.audio.getActiveDialogueSpeaker() === 'doll';
+      if (dollSpeaking) {
+        this.dollEvent.redStarted = true;
+        const rem = this.audio.getRemainingDialogueSeconds();
+        if (rem > 0) {
+          this.dollEvent.timer = Math.max(this.dollEvent.timer, rem + 0.2);
+        }
+      }
+
       // Give a tiny 0.45s human reaction grace at the start of Red Light!
-      if (this.dollEvent.timer < 1.95 && !this.dollEvent.punished && this.forwardSpeed > 4.5) {
+      if (this.dollEvent.redElapsed >= 0.45 && !this.dollEvent.punished && this.forwardSpeed > 4.5) {
         this._punishRedLight();
       }
-      if (this.dollEvent.timer <= 0) {
+
+      // Never vanish until BOTH the Red-Light timer AND the doll's own voice dialogue have completed (with 14s safety cap)!
+      if ((this.dollEvent.timer <= 0 && !dollSpeaking) || this.dollEvent.redElapsed >= 14.0) {
         if (!this.dollEvent.punished) {
           this.score += 800;
           this.audio.playCelebrate();
@@ -2303,6 +2688,12 @@ export class GameEngine {
         // Gently resume auto-run if in Auto mode!
         if (this.runMode === 'auto' && this.paceState === 'stop') {
           this.paceState = 'run';
+        }
+        // Spawn any Psychological Barrier that politely waited for the Doll event to finish!
+        if (this.pendingBarrier && !this.pendingCutsceneId) {
+          const pb = this.pendingBarrier;
+          this.pendingBarrier = null;
+          this._spawnBarrier(pb.label, pb.subLabel);
         }
       }
     }
@@ -2319,14 +2710,18 @@ export class GameEngine {
   // Looks ahead up to 2 upcoming milestones so obstacles progressively thin out and reach ZERO well before
   // any Psychological Barrier, 3D Cutscene, or Red-Light Doll arrives (obstacles spawn at z = -98..105)!
   private _getDistanceToNextSpecialEvent(m: Milestone): number {
+    const isSpecial = (ms: Milestone): boolean =>
+      Boolean(ms.barrier) ||
+      (!this.infiniteNoMoreStoryDialogues && (Boolean(ms.cutsceneId) || ms.gag === 'doll_freeze'));
+
     const nextSnap = getMilestoneAtDistance(m.endDistance + 0.5);
     const nextM = nextSnap.milestone;
-    if (nextM.barrier || nextM.cutsceneId || nextM.gag === 'doll_freeze') {
+    if (isSpecial(nextM)) {
       return Math.max(0, m.endDistance - this.distance);
     }
     const afterNextSnap = getMilestoneAtDistance(nextM.endDistance + 0.5);
     const afterNextM = afterNextSnap.milestone;
-    if (afterNextM.barrier || afterNextM.cutsceneId || afterNextM.gag === 'doll_freeze') {
+    if (isSpecial(afterNextM)) {
       return Math.max(0, nextM.endDistance - this.distance);
     }
     return Infinity;
@@ -2653,7 +3048,7 @@ export class GameEngine {
       this.comboTimer = 2.4;
       const pts = 50 + Math.min(this.combo, 12) * 10;
       this.score += pts;
-      this.turbo = Math.min(100, this.turbo + 2.5 + (this.saveData.upgrades.sneakers || 0) * 0.25);
+      this.turbo = Math.min(100, this.turbo + 0.65 + (this.saveData.upgrades.sneakers || 0) * 0.1);
       this.audio.playCoin(this.combo);
       this.world.spawnBurst(c.x, c.y, c.z, 6, [0xfacc15, 0xffffff], 3.5, 4, 0.55);
     } else if (c.kind === 'tea') {
@@ -2675,12 +3070,12 @@ export class GameEngine {
       this.world.spawnBurst(c.x, c.y, c.z, 16, [0xf43f5e, 0xfacc15], 5, 5, 0.8);
       this.onPopup('🧲 آهنربای یارانه فعال شد!', '#f43f5e');
     } else if (c.kind === 'turbo') {
-      this.turbo = Math.min(100, this.turbo + 40);
+      this.turbo = Math.min(100, this.turbo + 20);
       this.score += 200;
       this.audio.playPowerup();
       this.world.spawnBurst(c.x, c.y, c.z, 18, [0xfacc15, 0x38bdf8], 6, 5, 0.9);
       this.onPopup(
-        this.turbo >= 100 ? '⚡ توربو ۱۰۰٪ پر شد! بزن بگیرش!' : '⚡ شارژ توربو +۴۰٪!',
+        this.turbo >= 100 ? '⚡ توربو ۱۰۰٪ پر شد! بزن بگیرش!' : '⚡ شارژ توربو +۲۰٪!',
         '#facc15'
       );
     }
@@ -2819,7 +3214,9 @@ export class GameEngine {
     this._vibrate(50);
 
     const hurtLine = pickRandom(RIAL_HURT_LINES);
-    this._showDialogue('rial', 'عمو ریال', '😵', hurtLine, 2.5, true, 'rial_shock', false);
+    if (!this.infiniteNoMoreStoryDialogues && !this.dialogue && !this.suspendedDialogue && !this.audio.isDialoguePlaying() && this.dialogueQueue.length === 0 && this.dollEvent.phase === 'none') {
+      this._showDialogue('rial', 'عمو ریال', '😵', hurtLine, 2.5, true, 'rial_shock', false);
+    }
     this.onPopup('💥 آخ! -۱ جان', '#ef4444');
 
     if (this.hearts <= 0) {
@@ -2831,7 +3228,10 @@ export class GameEngine {
     this.gameState = 'gameover';
     this.audio.setPlaying(false);
     this.audio.stopDialogueVoice();
-    this.queuedDialogue = null;
+    this.isCatchDialogueActive = false;
+    this.suspendedDialogue = null;
+    this.dialogueQueue = [];
+    this.dollEvent.phase = 'none';
     this.audio.playSadTrombone();
     this.gameOverEpitaph = pickRandom(GAME_OVER_EPITAPHS);
 
